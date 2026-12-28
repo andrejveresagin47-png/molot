@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Молот Тора AR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eef4fa;font:16px system-ui,sans-serif}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.mirror{transform:scaleX(-1)}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:20px;padding:24px;text-align:center;background:radial-gradient(circle at 50% 35%,#25384f,#070b12 70%);z-index:3}
+h1{margin:0;font:700 40px Georgia,serif}p{margin:0;max-width:30em;line-height:1.5}
+button{border:1px solid #9fc4e8;background:#14243aee;color:#fff;border-radius:8px;padding:12px 18px;font:inherit}
+#bar{position:fixed;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom));display:none;justify-content:center;gap:10px;z-index:2}
+#hint{position:fixed;left:12px;right:12px;top:calc(14px + env(safe-area-inset-top));text-align:center;text-shadow:0 1px 4px #000;z-index:2}
+#flash{position:fixed;inset:0;background:#cfe6ff;opacity:0;pointer-events:none;z-index:1}
+</style></head><body>
+<video id="v" playsinline muted></video><canvas id="c"></canvas><div id="flash"></div><div id="hint"></div>
+<div id="bar"><button id="flip">Сменить камеру</button><button id="occ">Пальцы поверх: да</button></div>
+<div id="start"><h1>Молот Тора</h1><p>Покажи камере раскрытую ладонь, и молот прилетит. Сожми кулак, чтобы поймать. Махни и разожми руку, чтобы бросить.</p><button id="go">Включить камеру</button><p id="err"></p></div>
+<script type="module">
+const $=id=>document.getElementById(id), v=$('v');
+let THREE,hands,R,scene,cam,hammer,masks=[],bolts=[],W,H,D,facing='environment',occl=true,ac;
+let state='away',hand=null,seen=0,openT=0,charge=0,last=performance.now(),vel,size=90;
+
+async function camera(){
+  v.srcObject?.getTracks().forEach(t=>t.stop());
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280},height:{ideal:720}},audio:false});
+  await v.play();
+  const m=facing==='user'; v.classList.toggle('mirror',m);
+}
+$('go').onclick=async()=>{
+  const e=$('err'); $('go').disabled=true;
+  try{
+    ac=new AudioContext();
+    if(!navigator.mediaDevices) throw new Error('камера доступна только по https (или localhost)');
+    e.textContent='Открываю камеру…'; await camera();
+    e.textContent='Загружаю модель руки, нужен интернет…';
+    THREE=await import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js');
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const mp=await import(base+'/vision_bundle.mjs');
+    const files=await mp.FilesetResolver.forVisionTasks(base+'/wasm');
+    const make=delegate=>mp.HandLandmarker.createFromOptions(files,{baseOptions:{delegate,modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:1});
+    try{hands=await make('GPU')}catch{hands=await make('CPU')}
+    if(!R) init();
+    $('start').style.display='none'; $('bar').style.display='flex';
+    requestAnimationFrame(loop);
+  }catch(x){e.textContent='Не получилось: '+x.message; $('go').disabled=false}
+};
+$('flip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await camera()}catch{facing=facing==='user'?'environment':'user';await camera()}};
+$('occ').onclick=()=>{occl=!occl;$('occ').textContent='Пальцы поверх: '+(occl?'да':'нет')};
+
+function init(){
+  R=new THREE.WebGLRenderer({canvas:$('c'),alpha:true,antialias:true});
+  R.setPixelRatio(Math.min(devicePixelRatio,2)); R.toneMapping=THREE.ACESFilmicToneMapping;
+  scene=new THREE.Scene(); cam=new THREE.PerspectiveCamera(50,1,10,20000); vel=new THREE.Vector3();
+  resize(); addEventListener('resize',resize);
+  // окружение для отражений на металле
+  const env=new THREE.Scene(); env.background=new THREE.Color(0x4a4036);
+  for(const [c,x,y,z,s] of [[0xffffff,0,8,0,6],[0xffd6a0,-8,1,2,5],[0x9cc4ff,8,0,-2,5],[0xffffff,2,2,9,3]]){
+    const q=new THREE.Mesh(new THREE.SphereGeometry(s/2),new THREE.MeshBasicMaterial({color:new THREE.Color(c).multiplyScalar(2)}));q.position.set(x,y,z);env.add(q)}
+  scene.environment=new THREE.PMREMGenerator(R).fromScene(env,.04).texture;
+  const l=new THREE.DirectionalLight(0xfff0dd,1.5);l.position.set(1,2,2);scene.add(l);
+  hammer=buildHammer();scene.add(hammer);hammer.position.set(W,H,-D);
+  const mm=new THREE.MeshBasicMaterial({colorWrite:false});
+  for(let i=0;i<14;i++){const m=new THREE.Mesh(new THREE.CapsuleGeometry(1,1,4,8),mm);m.renderOrder=-1;m.visible=false;scene.add(m);masks.push(m)}
+  for(let i=0;i<3;i++){const b=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({color:i?0x6fb8ff:0xffffff,transparent:true,opacity:i?.7:1,blending:THREE.AdditiveBlending,depthWrite:false}));scene.add(b);bolts.push(b)}
+}
+function resize(){W=innerWidth;H=innerHeight;R.setSize(W,H,false);D=H/2/Math.tan(25*Math.PI/180);cam.aspect=W/H;cam.position.z=D;cam.updateProjectionMatrix()}
+
+function buildHammer(){
+  const g=new THREE.Group(), M=(c,r,m=1)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:m});
+  const steel=M(0xc9ced4,.25), dark=M(0x8b9097,.4), leather=M(0x4a2a24,.75,.1), strap=M(0x8a6a62,.6,.2);
+  const add=(geo,mat,x=0,y=0,z=0)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);g.add(m);return m};
+  const s=new THREE.Shape(), w=.72,h=.48,k=.16;
+  s.moveTo(-w+k,-h);s.lineTo(w-k,-h);s.lineTo(w,-h+k);s.lineTo(w,h-k);s.lineTo(w-k,h);s.lineTo(-w+k,h);s.lineTo(-w,h-k);s.lineTo(-w,-h+k);
+  const head=new THREE.ExtrudeGeometry(s,{depth:.78,bevelThickness:.08,bevelSize:.07,bevelSegments:2});head.translate(0,0,-.39);
+  add(head,steel,0,1.75);
+  for(const z of [-.49,.49]){add(new THREE.CylinderGeometry(.3,.3,.04,40),dark,0,1.75,z).rotation.x=Math.PI/2;add(new THREE.TorusGeometry(.3,.025,8,40),steel,0,1.75,z*1.04)}
+  for(const x of [-.55,.55]) add(new THREE.BoxGeometry(.07,1.04,.92),dark,x,1.75);
+  add(new THREE.CylinderGeometry(.14,.14,2,20),leather,0,.35);
+  const pts=[];for(let i=0;i<=240;i++){const t=i/240,a=t*Math.PI*18;pts.push(new THREE.Vector3(Math.cos(a)*.15,-.55+t*1.7,Math.sin(a)*.15))}
+  add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),300,.025,6),strap);
+  for(const y of [-.65,1.2]) add(new THREE.CylinderGeometry(.19,.19,.14,24),steel,0,y);
+  add(new THREE.TorusGeometry(.15,.035,8,24),strap,0,-.88);
+  return g;
+}
+
+// точка кадра камеры -> координаты сцены (учитывает обрезку object-fit: cover)
+function toScene(p){
+  const k=Math.max(W/v.videoWidth,H/v.videoHeight), vw=v.videoWidth*k, vh=v.videoHeight*k;
+  let x=(p.x-.5)*vw; if(facing==='user') x=-x;
+  return new THREE.Vector3(x,(.5-p.y)*vh,-(p.z||0)*vw);
+}
+const atDepth=(p,z)=>new THREE.Vector3(p.x*(D-z)/D,p.y*(D-z)/D,z);
+
+function readHand(){
+  const r=hands.detectForVideo(v,performance.now()), l=r.landmarks[0];
+  if(!l) return null;
+  const p=l.map(toScene), d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);
+  const curled=[8,12,16,20].filter(t=>d(t,0)<d(t-2,0)*1.1).length;
+  const c=new THREE.Vector3(); [0,5,9,13,17].forEach(i=>c.add(p[i])); c.divideScalar(5); c.z=0;
+  return {p,c,size:Math.max(d(0,9),d(5,17)*1.3),fist:curled>=3,open:curled<=1,axis:p[5].clone().sub(p[17]).normalize()};
+}
+
+function sound(freq,dur,type){
+  const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.setValueAtTime(freq,ac.currentTime);
+  o.frequency.exponentialRampToValueAtTime(35,ac.currentTime+dur);g.gain.setValueAtTime(.35,ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+dur);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+dur);
+}
+
+function loop(now){
+  const dt=Math.min((now-last)/1000,.05); last=now;
+  if(v.readyState>=2){const h=readHand(); if(h){hand=h;seen=now}else if(now-seen>400) hand=null}
+  if(hand) size+=(hand.size-size)*.25;
+  const up=new THREE.Vector3(0,1,0), q=new THREE.Quaternion();
+  if(state==='away'){
+    openT=hand?.open?openT+dt:0;
+    if(openT>.35){state='fly';openT=0;hammer.position.set(-W*.25,H*.15,-D*5);sound(120,.9,'sawtooth')}
+  }else if(state==='fly'){
+    if(hand){
+      const to=hand.c.clone().sub(hammer.position), dist=to.length();
+      const step=Math.min(dist,(900+dist*2.2)*dt);
+      if(dist>0) hammer.position.addScaledVector(to.normalize(),step);
+      q.setFromUnitVectors(up,hand.axis);
+      if(dist<size*1.5){hammer.quaternion.slerp(q,.25);
+        if(hand.fist){state='held';charge=1;$('flash').style.opacity=.7;navigator.vibrate?.(120);sound(220,.5,'square')}
+      }else{hammer.rotateZ(dt*9);hammer.rotateX(dt*3)}
+    }
+  }else if(state==='held'){
+    if(hand){
+      const to=hand.c.clone(); vel.lerp(to.clone().sub(hammer.position).divideScalar(Math.max(dt,.016)),.35);
+      hammer.position.lerp(to,.6); hammer.quaternion.slerp(q.setFromUnitVectors(up,hand.axis),.4);
+      openT=hand.open?openT+dt:0;
+      if(openT>.12){state='thrown';openT=0;vel.z=-D*2.5;if(vel.length()<D*3) vel.y+=H*.3;sound(500,.4,'triangle')}
+    }else state='thrown', vel.set(0,H*.5,-D*2.5);
+  }else{
+    hammer.position.addScaledVector(vel,dt); hammer.rotateZ(dt*12); hammer.rotateX(dt*5);
+    openT+=dt; if(openT>1.2){state='away';openT=0}
+  }
+  hammer.scale.setScalar(size); hammer.visible=state!=='away';
+  drawMasks(); drawBolts(dt);
+  const f=$('flash'); f.style.opacity=Math.max(0,f.style.opacity-dt*3);
+  $('hint').textContent={away:hand?'Раскрой ладонь':'Покажи руку',fly:hand?'Сожми кулак, чтобы поймать':'Верни руку в кадр',held:'Разожми руку, чтобы бросить',thrown:''}[state];
+  R.render(scene,cam); requestAnimationFrame(loop);
+}
+
+// невидимые «пальцы»: пишут только глубину, поэтому рукоять уходит за настоящую руку
+function drawMasks(){
+  const seg=[[2,3],[3,4],[5,6],[6,7],[7,8],[9,10],[10,11],[11,12],[13,14],[14,15],[15,16],[17,18],[18,19],[19,20]];
+  masks.forEach((m,i)=>{
+    const near=hand&&hammer.visible&&occl&&(state==='held'||(state==='fly'&&hammer.position.distanceTo(hand.c)<size));
+    m.visible=!!near; if(!near) return;
+    const z=size*.35, a=atDepth(hand.p[seg[i][0]],z), b=atDepth(hand.p[seg[i][1]],z), d=b.clone().sub(a), r=size*.11*(D-z)/D;
+    m.position.copy(a).add(b).multiplyScalar(.5); m.scale.set(r,Math.max(d.length()/1.6,r*.6),r);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());
+  });
+}
+function drawBolts(dt){
+  charge=Math.max(0,charge-dt*.6);
+  const on=hammer.visible&&(charge>0||state==='fly'||Math.random()<.05);
+  if(state==='held') hammer.updateMatrixWorld();
+  bolts.forEach(b=>{
+    b.visible=on; if(!on) return;
+    hammer.updateMatrixWorld();
+    const from=hammer.localToWorld(new THREE.Vector3((Math.random()-.5)*1.4,1.75,.5)), dir=new THREE.Vector3().randomDirection().multiplyScalar(size*(1.5+charge*3));
+    const pts=[];for(let i=0;i<=8;i++){const p=from.clone().addScaledVector(dir,i/8);if(i)p.add(new THREE.Vector3().randomDirection().multiplyScalar(size*.22));pts.push(p)}
+    const path=new THREE.CurvePath();for(let i=0;i<8;i++)path.add(new THREE.LineCurve3(pts[i],pts[i+1]));
+    b.geometry.dispose(); b.geometry=new THREE.TubeGeometry(path,32,size*.018,4);
+  });
+}
+</script></body></html>
