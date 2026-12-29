@@ -12,7 +12,7 @@ p{margin:0;line-height:1.7}button{border:1px solid #b9a2ff;background:#1b1038dd;
 #flip{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom))}
 </style></head><body>
 <video id="v" playsinline muted></video><canvas id="c"></canvas><div id="name"></div><button id="flip">Сменить камеру</button>
-<div id="start"><h1>Техники</h1><p>☝️ Синий<br>✌️ Красный<br>Три пальца: Фиолетовый<br>🖐 Выпустить<br>👌 Расширение территории<br>✊ Убрать</p><button id="go">Включить камеру</button><p id="err"></p></div>
+<div id="start"><h1>Техники</h1><p>☝️ Синий<br>✌️ Красный<br>Три пальца: Фиолетовый<br>🖐 Выпустить<br>✊ Убрать</p><button id="go">Включить камеру</button><p id="err"></p></div>
 <script type="module">
 const $=id=>document.getElementById(id),v=$('v'),c=$('c'),gl=c.getContext('webgl');
 const K=Math.min(devicePixelRatio,1.25);
@@ -49,7 +49,7 @@ function read(now){
   const p=l.map(q=>({x:W/2+(q.x-.5)*vw*(facing==='user'?-1:1),y:H/2+(q.y-.5)*vh}));
   const d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);
   const up=[8,12,16,20].map(t=>d(t,0)>d(t-2,0)*1.15?1:0),key=up.join(''),s=d(0,9);
-  const g=d(4,8)<s*.3&&up[1]&&up[2]&&up[3]?'domain':key==='1000'?'blue':key==='1100'?'red':key==='1110'?'purple':key==='1111'?'open':key==='0000'?'fist':null;
+  const g=key==='1000'?'blue':key==='1100'?'red':key==='1110'?'purple':key==='1111'?'open':key==='0000'?'fist':null;
   if(g!==raw){raw=g;since=now;done=null}
   const tips=g==='red'?[8,12]:g==='purple'?[8,12,16]:[8];
   const t=g==='open'?p[9]:{x:tips.reduce((a,i)=>a+p[i].x,0)/tips.length,y:tips.reduce((a,i)=>a+p[i].y,0)/tips.length-s*.45};
@@ -69,12 +69,6 @@ float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
 float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*n(p);p=p*2.03+7.1;a*=.5;}return v;}
 vec3 col(float k){return k<1.5?vec3(.1,.45,1.):k<2.5?vec3(1.,.08,.12):vec3(.6,.15,1.);}
-vec2 warp(vec2 p,vec4 o,float k){ // гравитационная линза
-  vec2 d=p-o.xy;float l=length(d)/max(o.z,1.);float f=exp(-l*l*.12);
-  float s=k<1.5?.7:k<2.5?-.45:.9*sin(T*9.-l*5.);
-  float a=f*(k<1.5?2.2:k<2.5?0.:-1.6);
-  d=mat2(cos(a),sin(a),-sin(a),cos(a))*d;
-  return o.xy+d*(1.+s*f+.06*f*sin(l*9.-T*14.));}
 vec3 energy(vec2 p,vec4 o,float k){
   vec2 d=(p-o.xy)/max(o.z,1.);float l=length(d),a=atan(d.y,d.x),dir=k<1.5?1.:-1.;
   vec2 q=vec2(cos(a),sin(a));
@@ -95,29 +89,10 @@ vec3 energy(vec2 p,vec4 o,float k){
   return e;}
 void main(){
   vec2 p=vec2(gl_FragCoord.x,res.y*K-gl_FragCoord.y)/K;
-  p+=shake*28.*vec2(sin(T*90.),cos(T*77.));
-  vec2 w=p;
-  if(orb.z>1.)w=warp(w,orb,kind);
-  if(shot.z>1.){w=warp(w,shot,skind);
-    float dl=length(p-shot.xy),rr=prog*max(res.x,res.y)*1.3;
-    w+=normalize(p-shot.xy+.01)*sin((dl-rr)*.05)*exp(-abs(dl-rr)*.02)*55.*(1.-prog);}
-  vec2 uv=(w-res*.5)/vid;uv.x*=mir;uv+=.5;
-  float ab=(flash*.02+shake*.025+(orb.z>1.?.004*power:0.));
-  vec3 c=vec3(texture2D(tex,uv+vec2(ab,0)).r,texture2D(tex,uv).g,texture2D(tex,uv-vec2(ab,0)).b);
+  p+=shake*10.*vec2(sin(T*90.),cos(T*77.));
+  vec2 uv=(p-res*.5)/vid;uv.x*=mir;uv+=.5;
+  vec3 c=texture2D(tex,uv).rgb;
   if(orb.z>1.){c*=1.-.45*power;c+=col(kind)*.22*power*exp(-length(p-orb.xy)/(orb.z*4.));}
-  if(domain>0.){
-    float da=min(1.,domain),open=(7.-domain)*1.6;
-    vec2 d=(p-vec2(res.x*.5,res.y*.36))/res.x;float l=length(d),a=atan(d.y,d.x);
-    vec2 q=vec2(cos(a),sin(a));
-    float neb=fbm(d*3.+vec2(fbm(d*5.+T*.2),T*.1));
-    vec3 sp=vec3(.02,.01,.09)+vec3(.15,.2,.7)*neb*neb+vec3(.5,.1,.6)*pow(fbm(d*2.-T*.15),3.);
-    sp+=vec3(.8,.9,1.)*pow(n(q*120.+17.),9.)*pow(fract(log(l+.01)*1.5-T*1.4+h(floor(q*40.))),6.)*3.;
-    sp+=vec3(1.)*step(.996,h(floor(p/2.5)))*(.5+.5*sin(T*5.+p.x));
-    vec2 e=vec2(d.x,d.y*3.4);float disk=exp(-abs(length(e)-.4-.05*fbm(q*4.+T))*22.);
-    sp+=vec3(.7,.8,1.)*disk*(.5+fbm(vec2(a*6.-T*5.,l*20.)));
-    sp*=smoothstep(.13,.17,l);sp+=vec3(.6,.75,1.)*exp(-abs(l-.165)*55.)*1.6;
-    c=mix(c,sp,da*smoothstep(open,open-.25,l));
-    c+=vec3(1.)*exp(-abs(l-open)*30.)*step(open,2.);}
   vec3 e=vec3(0.);
   if(orb.z>1.){
     if(kind>2.5&&power<1.){float o=(1.-power)*orb.z*3.;vec2 r=vec2(cos(power*11.),sin(power*11.))*o;
